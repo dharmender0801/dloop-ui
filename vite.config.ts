@@ -4,7 +4,11 @@ import tailwindcss from "@tailwindcss/vite";
 
 
 export default defineConfig({
-  base: "/dloop-ui/",
+  base: "/",
+  build: {
+    outDir: "dloop",
+    emptyOutDir: true,
+  },
   plugins: [
     react(),
     tailwindcss(),

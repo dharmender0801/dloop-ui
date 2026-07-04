@@ -1,5 +1,4 @@
 import {
-    Activity,
     BadgeCheck,
     Bookmark,
     Heart,
@@ -7,7 +6,6 @@ import {
     Loader2,
     Maximize2,
     MessageCircle,
-    Minimize2,
     MoreHorizontal,
     Pause,
     Play,
@@ -16,20 +14,18 @@ import {
     RotateCcw,
     RotateCw,
     Send,
-    ShoppingBag,
     Volume2,
     VolumeX,
     X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import VideoAd from "./ads/VideoAd";
+import AdProviderBanner from "./ads/AdProviderBanner";
 
 // ---------------------------------------------------------------------------
 // Config
 // ---------------------------------------------------------------------------
 const API_URL = "https://aiplus.mobinity.in/backend-service/content/getContents";
-// NOTE: this token is hardcoded per the request that was shared with me.
-// For production you should fetch this from your own auth flow / backend
-// instead of shipping it inside the client bundle.
 const AUTH_TOKEN =
     "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIiwiaWF0IjoxNzgzMDkyMjg4LCJleHAiOjE3ODM5NTYyODh9.TyV4KtsDnZE_0mK-FhTFGnmnZkS358xW2DQvh6R4HBw";
 const PAGE_SIZE = 10;
@@ -81,12 +77,18 @@ const ReelsScreen = () => {
     const [current, setCurrent] = useState(0);
     const [showSwipeHint, setShowSwipeHint] = useState(true);
     const [showTapIcon, setShowTapIcon] = useState(false);
-    const [adTopClosed, setAdTopClosed] = useState(false);
-    const [adMidClosed, setAdMidClosed] = useState(false);
-    const [adBottomClosed, setAdBottomClosed] = useState(false);
     const [soundOn, setSoundOn] = useState(true);
     const [isFullscreen, setIsFullscreen] = useState(false);
     const [videoAspect, setVideoAspect] = useState<"portrait" | "landscape" | "unknown">("unknown");
+    const [zoom, setZoom] = useState(1);
+    const MIN_ZOOM = 1;
+    const MAX_ZOOM = 3;
+    const pinchStartDist = useRef<number | null>(null);
+    const pinchStartZoom = useRef(1);
+    const isPinching = useRef(false);
+
+    // Video Ad State
+    const [showVideoAd, setShowVideoAd] = useState(false);
 
     // ----- reel feed state -----
     const [videos, setVideos] = useState<ReelItem[]>([]);
@@ -110,7 +112,7 @@ const ReelsScreen = () => {
     const pendingIndexRef = useRef<number | null>(null);
 
     // ---------------------------------------------------------------------
-    // Load watch history once on mount (persists across sessions)
+    // Load watch history once on mount
     // ---------------------------------------------------------------------
     useEffect(() => {
         (async () => {
@@ -184,16 +186,8 @@ const ReelsScreen = () => {
             const pageable = pick(data.responseObject, ["data"], data.responseObject);
             const arr: ReelItem[] = Array.isArray(pageable?.content)
                 ? pageable?.content
-                : Array.isArray(pageable?.content)
-                    ? pageable.content
-                    : Array.isArray(data?.content)
-                        ? data.content
-                        : Array.isArray(data?.items)
-                            ? data.items
-                            : [];
-            // console.log(arr);
+                : [];
             setVideos((prev) => (page === 1 ? arr : [...prev, ...arr]));
-            console.log(videos);
             const lastFlag = pick(pageable, ["last"]);
             setHasMore(typeof lastFlag === "boolean" ? !lastFlag : arr.length === PAGE_SIZE);
         } catch (e: any) {
@@ -207,7 +201,6 @@ const ReelsScreen = () => {
         if (historyLoaded) {
             fetchVideos(1, history.map((h) => h.id));
         }
-        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [historyLoaded]);
 
     useEffect(() => {
@@ -217,7 +210,6 @@ const ReelsScreen = () => {
             setPageNumber(next);
             fetchVideos(next, history.map((h) => h.id));
         }
-        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [currentIndex, videos.length]);
 
     const currentVideo = videos[currentIndex];
@@ -230,6 +222,14 @@ const ReelsScreen = () => {
     const description = pick(currentVideo, ["description"]);
     const showDescription = description && description !== title;
     const username = pick(currentVideo, ["username", "userName", "author", "handle"], "dloop_official");
+
+    // ==================== VIDEO AD LOGIC (Har 2 reels ke baad) ====================
+    useEffect(() => {
+        if (currentIndex > 0 && currentIndex % 3 === 0) {
+            setShowVideoAd(true);
+            if (videoRef.current) videoRef.current.pause();
+        }
+    }, [currentIndex]);
 
     // ---------------------------------------------------------------------
     // Player behaviour
@@ -261,22 +261,30 @@ const ReelsScreen = () => {
     // reset + autoplay every time the active reel changes
     useEffect(() => {
         const v = videoRef.current;
-        if (!v) return;
+        if (!v || showVideoAd) return;
         setProgress(0);
         setCurrent(0);
         setPlaying(true);
         setVideoAspect("unknown");
         v.currentTime = 0;
         v.play().catch(() => { });
-    }, [currentIndex]);
+    }, [currentIndex, showVideoAd]);
 
     useEffect(() => {
-        const onFsChange = () => setIsFullscreen(!!document.fullscreenElement);
+        const onFsChange = () => {
+            setIsFullscreen(!!document.fullscreenElement);
+            setZoom(1);
+        };
         document.addEventListener("fullscreenchange", onFsChange);
         return () => document.removeEventListener("fullscreenchange", onFsChange);
     }, []);
 
+    useEffect(() => {
+        setZoom(1);
+    }, [currentIndex]);
+
     const togglePlay = () => {
+        if (showVideoAd) return;
         const v = videoRef.current;
         if (!v) return;
         if (playing) v.pause();
@@ -342,10 +350,7 @@ const ReelsScreen = () => {
         window.addEventListener("touchend", onUp);
     };
 
-    // ---------------------------------------------------------------------
-    // Swipe navigation — drag the stage, snap to next/prev reel with a
-    // visible slide animation (this is what makes the swipe actually felt)
-    // ---------------------------------------------------------------------
+    // Swipe navigation
     const startDrag = (clientY: number) => {
         dragStartY.current = clientY;
         containerHeightRef.current = stageRef.current?.getBoundingClientRect().height || window.innerHeight;
@@ -356,7 +361,6 @@ const ReelsScreen = () => {
     const moveDrag = (clientY: number) => {
         if (dragStartY.current === null) return;
         const delta = clientY - dragStartY.current;
-        // rubber-band resistance at the very first / very last reel
         const atStart = currentIndex === 0 && delta > 0;
         const atEnd = currentIndex >= videos.length - 1 && delta < 0;
         setDragPx(atStart || atEnd ? delta * 0.35 : delta);
@@ -368,7 +372,6 @@ const ReelsScreen = () => {
         dragStartY.current = null;
         setIsDragging(false);
 
-        // a tiny movement counts as a tap, not a swipe -> toggle play/pause
         if (Math.abs(delta) < 8) {
             setDragPx(0);
             togglePlay();
@@ -403,9 +406,40 @@ const ReelsScreen = () => {
         setDragPx(0);
     };
 
-    const onTouchStart = (e: React.TouchEvent) => startDrag(e.touches[0].clientY);
-    const onTouchMove = (e: React.TouchEvent) => moveDrag(e.touches[0].clientY);
-    const onTouchEnd = () => endDrag();
+    const touchDistance = (touches: React.TouchList) => {
+        const dx = touches[0].clientX - touches[1].clientX;
+        const dy = touches[0].clientY - touches[1].clientY;
+        return Math.sqrt(dx * dx + dy * dy);
+    };
+
+    const onTouchStart = (e: React.TouchEvent) => {
+        if (isFullscreen && e.touches.length === 2) {
+            isPinching.current = true;
+            pinchStartDist.current = touchDistance(e.touches);
+            pinchStartZoom.current = zoom;
+            return;
+        }
+        startDrag(e.touches[0].clientY);
+    };
+    const onTouchMove = (e: React.TouchEvent) => {
+        if (isFullscreen && isPinching.current && e.touches.length === 2 && pinchStartDist.current) {
+            e.preventDefault();
+            const newDist = touchDistance(e.touches);
+            const factor = newDist / pinchStartDist.current;
+            setZoom(Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, pinchStartZoom.current * factor)));
+            return;
+        }
+        if (isPinching.current) return;
+        moveDrag(e.touches[0].clientY);
+    };
+    const onTouchEnd = (e: React.TouchEvent) => {
+        if (e.touches.length < 2) {
+            isPinching.current = false;
+            pinchStartDist.current = null;
+        }
+        if (isPinching.current) return;
+        endDrag();
+    };
 
     const onMouseDown = (e: React.MouseEvent) => {
         startDrag(e.clientY);
@@ -420,6 +454,11 @@ const ReelsScreen = () => {
     };
 
     const onWheel = (e: React.WheelEvent) => {
+        if (isFullscreen && e.ctrlKey) {
+            e.preventDefault();
+            setZoom((z) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z - e.deltaY * 0.01)));
+            return;
+        }
         if (animatingSwipe || Math.abs(e.deltaY) < 30) return;
         if (e.deltaY > 0 && currentIndex < videos.length - 1) {
             if (currentVideo) markWatched(currentVideo);
@@ -452,29 +491,34 @@ const ReelsScreen = () => {
     const renderSlot = (idx: number) => {
         if (idx < 0 || idx >= videos.length) return null;
         const item = videos[idx];
-        const offset = idx - currentIndex; // -1, 0, 1
+        const offset = idx - currentIndex;
         const isCurrent = idx === currentIndex;
         const thumb = pick(item, ["thumbnailUrl", "thumbnail", "coverUrl", "coverImage"]);
         return (
-            <div key={idx} className="absolute inset-0" style={{ transform: `translateY(${offset * 100}%)` }}>
-                {isCurrent ? (
-                    <video
-                        key={videoUrl}
-                        ref={videoRef}
-                        className={videoClass}
-                        loop
-                        autoPlay
-                        playsInline
-                        muted={!soundOn}
-                        onLoadedMetadata={onLoadedMetadata}
-                    >
-                        <source src={videoUrl} type="video/mp4" />
-                    </video>
-                ) : thumb ? (
-                    <img src={thumb} alt="" className="w-full h-full object-cover" />
-                ) : (
-                    <div className="w-full h-full bg-black" />
-                )}
+            <div key={idx} className="absolute inset-0 overflow-hidden" style={{ transform: `translateY(${offset * 100}%)` }}>
+                <div
+                    className={isPinching.current ? "w-full h-full" : "w-full h-full transition-transform duration-150 ease-out"}
+                    style={{ transform: isCurrent && zoom !== 1 ? `scale(${zoom})` : undefined, transformOrigin: "center center" }}
+                >
+                    {isCurrent ? (
+                        <video
+                            key={videoUrl}
+                            ref={videoRef}
+                            className={videoClass}
+                            loop
+                            autoPlay
+                            playsInline
+                            muted={!soundOn}
+                            onLoadedMetadata={onLoadedMetadata}
+                        >
+                            <source src={videoUrl} type="video/mp4" />
+                        </video>
+                    ) : thumb ? (
+                        <img src={thumb} alt="" className="w-full h-full object-cover" />
+                    ) : (
+                        <div className="w-full h-full bg-black" />
+                    )}
+                </div>
             </div>
         );
     };
@@ -489,7 +533,7 @@ const ReelsScreen = () => {
                     : "sm:w-[380px] sm:h-[820px] sm:rounded-[2.5rem] sm:shadow-[0_0_0_10px_#111,0_20px_60px_rgba(0,0,0,0.6)] sm:mx-auto"
                     } rounded-none overflow-hidden bg-black`}
             >
-                {/* ---------- Video stage (drag to swipe) ---------- */}
+                {/* Video stage */}
                 <div
                     ref={stageRef}
                     className="absolute inset-0 overflow-hidden"
@@ -511,6 +555,19 @@ const ReelsScreen = () => {
                     </div>
                     <div className="absolute inset-0 bg-gradient-to-b from-black/40 via-transparent to-black/70 pointer-events-none" />
                 </div>
+
+                {/* Video Ad */}
+                {/* Video Ad */}
+                {showVideoAd && (
+                    <VideoAd
+                        onAdComplete={() => {
+                            setShowVideoAd(false);
+                            if (videoRef.current) {
+                                videoRef.current.play().catch(() => { });
+                            }
+                        }}
+                    />
+                )}
 
                 {/* Loading state */}
                 {loading && videos.length === 0 && (
@@ -546,33 +603,62 @@ const ReelsScreen = () => {
                     </div>
                 )}
 
-                {/* ---------- Top ad banner ---------- */}
-                {!adTopClosed && (
-                    <div className="absolute top-2 left-2 right-2 z-30 bg-[#0d0d0d]/95 border border-white/10 rounded-xl px-2.5 py-2 flex items-center gap-2.5 backdrop-blur-sm">
-                        <span className="absolute -top-2 left-2 bg-white/15 text-white/70 text-[9px] font-semibold px-1.5 py-0.5 rounded">
-                            Ad
-                        </span>
-                        <div className="w-11 h-11 rounded-lg bg-gradient-to-br from-[#2E7CF6] to-[#12C2A0] flex items-center justify-center shrink-0">
-                            <Activity className="text-white" size={20} strokeWidth={2.2} />
+                {/* Centered seek controls */}
+                <div className="absolute inset-0 flex items-center justify-center gap-8 z-20 pointer-events-none">
+                    <button
+                        onClick={(e) => seekBy(e, -10)}
+                        className="flex flex-col items-center gap-1 text-white active:scale-90 transition-transform pointer-events-auto"
+                    >
+                        <div className="w-11 h-11 rounded-full bg-black/40 flex items-center justify-center">
+                            <RotateCcw size={20} />
                         </div>
-                        <div className="flex-1 min-w-0">
-                            <h4 className="text-white font-bold text-[13px] leading-tight truncate">
-                                FitPulse — Track Every Run
-                            </h4>
-                            <p className="text-white/50 text-[11px] truncate">Free workout &amp; step tracker</p>
+                        <span className="text-[10px] font-medium">10s</span>
+                    </button>
+                    <button
+                        onClick={togglePlay}
+                        className="w-14 h-14 rounded-full bg-black/40 flex items-center justify-center text-white active:scale-90 transition-transform pointer-events-auto"
+                    >
+                        {playing ? <Pause size={24} fill="white" /> : <Play size={24} className="ml-0.5" fill="white" />}
+                    </button>
+                    <button
+                        onClick={(e) => seekBy(e, 10)}
+                        className="flex flex-col items-center gap-1 text-white active:scale-90 transition-transform pointer-events-auto"
+                    >
+                        <div className="w-11 h-11 rounded-full bg-black/40 flex items-center justify-center">
+                            <RotateCw size={20} />
                         </div>
-                        <button className="bg-[#2E7CF6] text-white text-[12px] font-semibold px-3 py-1.5 rounded-lg shrink-0">
-                            Get App
-                        </button>
-                        <button onClick={() => setAdTopClosed(true)} className="text-white/60 shrink-0">
-                            <X size={15} />
-                        </button>
+                        <span className="text-[10px] font-medium">10s</span>
+                    </button>
+                </div>
+                <AdProviderBanner zoneId={5966746} className="eas6a97888e42" />
+                {/* Top ad banner */}
+                {/* {!adTopClosed && (
+                    <div className="absolute top-2 left-2 right-2 z-30 flex justify-center">
+                        <div className="relative">
+                            <button
+                                onClick={() => setAdTopClosed(true)}
+                                className="absolute -right-2 -top-2 z-50 bg-black rounded-full p-1"
+                            >
+                                <X size={14} className="text-white" />
+                            </button>
+                            <iframe
+                                src="https://a.magsrv.com/iframe.php?idzone=5966686&size=300x250"
+                                width={300}
+                                height={250}
+                                scrolling="no"
+                                marginWidth={0}
+                                marginHeight={0}
+                                frameBorder={0}
+                                title="Ad"
+                                className="rounded-xl border-0 bg-black"
+                            />
+                        </div>
                     </div>
-                )}
+                )} */}
 
-                {/* ---------- Swipe hint ---------- */}
+                {/* Swipe hint */}
                 <div
-                    className={`absolute left-1/2 -translate-x-1/2 flex flex-col items-center gap-1 text-white z-20 pointer-events-none transition-opacity duration-500 ${adTopClosed ? "top-9" : "top-24"
+                    className={`absolute left-1/2 -translate-x-1/2 flex flex-col items-center gap-1 text-white z-20 pointer-events-none transition-opacity duration-500  "top-9" 
                         } ${showSwipeHint ? "opacity-100" : "opacity-0"}`}
                 >
                     <div className="relative w-8 h-14">
@@ -600,112 +686,99 @@ const ReelsScreen = () => {
                     <span className="text-[13px] font-medium">Swipe up/down</span>
                 </div>
 
-                {/* ---------- Top-right controls: fullscreen + history ---------- */}
-                <div
-                    className="absolute top-2 right-2 z-30 flex flex-col items-end gap-2"
-                    style={{ marginTop: adTopClosed ? 0 : 60 }}
-                >
+                {/* Top-left exit fullscreen */}
+                {isFullscreen && (
                     <button
                         onClick={toggleFullscreen}
-                        className="w-9 h-9 rounded-full bg-black/50 flex items-center justify-center text-white active:scale-90 transition-transform"
-                        aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+                        className="absolute top-3 left-3 z-30 w-9 h-9 rounded-full bg-black/50 flex items-center justify-center text-white active:scale-90 transition-transform"
                     >
-                        {isFullscreen ? <Minimize2 size={17} /> : <Maximize2 size={17} />}
+                        <X size={18} />
                     </button>
-                    <button
-                        onClick={(e) => {
-                            e.stopPropagation();
-                            setHistoryOpen(true);
-                        }}
-                        className="w-9 h-9 rounded-full bg-black/50 flex items-center justify-center text-white active:scale-90 transition-transform"
-                        aria-label="Watch history"
+                )}
+
+                {/* Top-right controls */}
+                {!isFullscreen && (
+                    <div
+                        className="absolute top-2 right-2 z-30 flex flex-col items-end gap-2"
+                        style={{ marginTop: 0 }}
                     >
-                        <HistoryIcon size={17} />
-                    </button>
-                </div>
-
-                {/* ---------- Right action rail ---------- */}
-                <div className="absolute right-3 bottom-40 z-20 flex flex-col items-center gap-5">
-                    <div className="flex flex-col items-center">
-                        <div className="w-11 h-11 rounded-full border-2 border-[#FF3B30] bg-black flex items-center justify-center">
-                            <span className="text-[#FF3B30] font-extrabold text-lg">D</span>
-                        </div>
-                        <div className="w-5 h-5 -mt-2 rounded-full bg-[#FF3B30] flex items-center justify-center border-2 border-black">
-                            <Plus size={12} className="text-white" strokeWidth={3} />
-                        </div>
-                    </div>
-
-                    <button
-                        onClick={() => setLiked((l) => !l)}
-                        className="flex flex-col items-center gap-1 text-white active:scale-90 transition-transform"
-                    >
-                        <Heart
-                            size={30}
-                            className={liked ? "text-[#FF3B30]" : "text-white"}
-                            fill={liked ? "#FF3B30" : "none"}
-                            strokeWidth={liked ? 0 : 1.8}
-                        />
-                        <span className="text-[13px] font-medium">{liked ? "24.6K" : "24.5K"}</span>
-                    </button>
-
-                    <button className="flex flex-col items-center gap-1 text-white active:scale-90 transition-transform">
-                        <MessageCircle size={29} strokeWidth={1.8} />
-                        <span className="text-[13px] font-medium">450</span>
-                    </button>
-
-                    <button className="flex flex-col items-center gap-1 text-white active:scale-90 transition-transform">
-                        <Send size={27} strokeWidth={1.8} />
-                        <span className="text-[13px] font-medium">Share</span>
-                    </button>
-
-                    <button
-                        onClick={() => setSaved((s) => !s)}
-                        className="flex flex-col items-center gap-1 text-white active:scale-90 transition-transform"
-                    >
-                        <Bookmark size={27} fill={saved ? "white" : "none"} strokeWidth={1.8} />
-                        <span className="text-[13px] font-medium">{saved ? "7.3K" : "7.2K"}</span>
-                    </button>
-
-                    <button className="text-white active:scale-90 transition-transform pt-1">
-                        <MoreHorizontal size={24} />
-                    </button>
-
-                    <button
-                        onClick={(e) => {
-                            e.stopPropagation();
-                            toggleSound();
-                        }}
-                        className="text-white active:scale-90 transition-transform"
-                    >
-                        {soundOn ? <Volume2 size={24} strokeWidth={1.8} /> : <VolumeX size={24} strokeWidth={1.8} />}
-                    </button>
-                </div>
-
-                {/* ---------- Middle floating ad ---------- */}
-                {!adMidClosed && (
-                    <div className="absolute left-2 right-15 z-20 bottom-[10rem] bg-[#0d0d0d]/95 border border-white/10 rounded-xl px-3 py-3 backdrop-blur-sm">
-                        <div className="flex items-start gap-3">
-                            <div className="w-14 h-14 rounded-lg bg-gradient-to-br from-[#F6602E] to-[#F6B02E] flex items-center justify-center shrink-0">
-                                <ShoppingBag className="text-white" size={24} strokeWidth={2} />
-                            </div>
-                            <div className="flex-1 min-w-0">
-                                <span className="inline-block bg-white/15 text-white/70 text-[9px] font-semibold px-1.5 py-0.5 rounded mb-1">
-                                    Ad
-                                </span>
-                                <h4 className="text-white font-bold text-[14px] leading-tight">Flat 50% Off Sneakers</h4>
-                                <p className="text-white/50 text-[11.5px] mb-2">Limited time · Free shipping</p>
-                                <button className="bg-[#F6602E] text-white text-[12.5px] font-semibold px-3.5 py-1.5 rounded-lg">
-                                    Shop Now
-                                </button>
-                            </div>
-                            <button onClick={() => setAdMidClosed(true)} className="text-white/60 shrink-0">
-                                <X size={15} />
-                            </button>
-                        </div>
+                        <button
+                            onClick={toggleFullscreen}
+                            className="w-9 h-9 rounded-full bg-black/50 flex items-center justify-center text-white active:scale-90 transition-transform"
+                        >
+                            <Maximize2 size={17} />
+                        </button>
+                        <button
+                            onClick={() => setHistoryOpen(true)}
+                            className="w-9 h-9 rounded-full bg-black/50 flex items-center justify-center text-white active:scale-90 transition-transform"
+                        >
+                            <HistoryIcon size={17} />
+                        </button>
                     </div>
                 )}
 
-                {/* ---------- Bottom info + progress ---------- */}
+                {/* Zoom controls in fullscreen */}
+                {isFullscreen && (
+                    <div className="absolute top-3 right-3 z-30 flex flex-col items-center gap-2">
+                        <button
+                            onClick={(e) => { e.stopPropagation(); setZoom((z) => Math.min(MAX_ZOOM, z + 0.5)); }}
+                            className="w-9 h-9 rounded-full bg-black/50 flex items-center justify-center text-white active:scale-90 transition-transform text-lg font-semibold"
+                        >
+                            +
+                        </button>
+                        <span className="text-white/80 text-[11px] font-medium tabular-nums">{zoom.toFixed(1)}x</span>
+                        <button
+                            onClick={(e) => { e.stopPropagation(); setZoom((z) => Math.max(MIN_ZOOM, z - 0.5)); }}
+                            className="w-9 h-9 rounded-full bg-black/50 flex items-center justify-center text-white active:scale-90 transition-transform text-lg font-semibold"
+                        >
+                            −
+                        </button>
+                    </div>
+                )}
+
+                {/* Right action rail */}
+                {!isFullscreen && (
+                    <div className="absolute right-3 bottom-40 z-20 flex flex-col items-center gap-5">
+                        <div className="flex flex-col items-center">
+                            <div className="w-11 h-11 rounded-full border-2 border-[#FF3B30] bg-black flex items-center justify-center">
+                                <span className="text-[#FF3B30] font-extrabold text-lg">D</span>
+                            </div>
+                            <div className="w-5 h-5 -mt-2 rounded-full bg-[#FF3B30] flex items-center justify-center border-2 border-black">
+                                <Plus size={12} className="text-white" strokeWidth={3} />
+                            </div>
+                        </div>
+
+                        <button onClick={() => setLiked((l) => !l)} className="flex flex-col items-center gap-1 text-white active:scale-90 transition-transform">
+                            <Heart size={30} className={liked ? "text-[#FF3B30]" : "text-white"} fill={liked ? "#FF3B30" : "none"} strokeWidth={liked ? 0 : 1.8} />
+                            <span className="text-[13px] font-medium">{liked ? "24.6K" : "24.5K"}</span>
+                        </button>
+
+                        <button className="flex flex-col items-center gap-1 text-white active:scale-90 transition-transform">
+                            <MessageCircle size={29} strokeWidth={1.8} />
+                            <span className="text-[13px] font-medium">450</span>
+                        </button>
+
+                        <button className="flex flex-col items-center gap-1 text-white active:scale-90 transition-transform">
+                            <Send size={27} strokeWidth={1.8} />
+                            <span className="text-[13px] font-medium">Share</span>
+                        </button>
+
+                        <button onClick={() => setSaved((s) => !s)} className="flex flex-col items-center gap-1 text-white active:scale-90 transition-transform">
+                            <Bookmark size={27} fill={saved ? "white" : "none"} strokeWidth={1.8} />
+                            <span className="text-[13px] font-medium">{saved ? "7.3K" : "7.2K"}</span>
+                        </button>
+
+                        <button className="text-white active:scale-90 transition-transform pt-1">
+                            <MoreHorizontal size={24} />
+                        </button>
+
+                        <button onClick={toggleSound} className="text-white active:scale-90 transition-transform">
+                            {soundOn ? <Volume2 size={24} strokeWidth={1.8} /> : <VolumeX size={24} strokeWidth={1.8} />}
+                        </button>
+                    </div>
+                )}
+
+                {/* Bottom info + progress */}
                 <div className="absolute left-0 right-0 bottom-8 z-20 px-4 pointer-events-none">
                     <div className="flex items-center gap-2 mb-2.5">
                         <div className="w-8 h-8 rounded-full border-2 border-[#FF3B30] bg-black flex items-center justify-center">
@@ -720,52 +793,15 @@ const ReelsScreen = () => {
                         {showDescription && <p className="text-white/80 text-[13px] leading-snug mt-1">{description}</p>}
                     </div>
 
-                    {/* fullscreen seek controls: rewind / play-pause / forward */}
-                    {isFullscreen && (
-                        <div className="flex items-center justify-center gap-6 mb-3 pointer-events-auto">
-                            <button
-                                onClick={(e) => seekBy(e, -10)}
-                                className="flex flex-col items-center text-white active:scale-90 transition-transform"
-                            >
-                                <RotateCcw size={22} />
-                                <span className="text-[10px] font-medium mt-0.5">10s</span>
-                            </button>
-                            <button
-                                onClick={(e) => {
-                                    e.stopPropagation();
-                                    togglePlay();
-                                }}
-                                className="w-11 h-11 rounded-full bg-white/15 flex items-center justify-center text-white active:scale-90 transition-transform"
-                            >
-                                {playing ? <Pause size={20} fill="white" /> : <Play size={20} className="ml-0.5" fill="white" />}
-                            </button>
-                            <button
-                                onClick={(e) => seekBy(e, 10)}
-                                className="flex flex-col items-center text-white active:scale-90 transition-transform"
-                            >
-                                <RotateCw size={22} />
-                                <span className="text-[10px] font-medium mt-0.5">10s</span>
-                            </button>
-                        </div>
-                    )}
-
                     <div className="flex items-center gap-2 pointer-events-auto">
                         <div
                             ref={progressBarRef}
-                            onMouseDown={isFullscreen ? onScrubStart : undefined}
-                            onTouchStart={isFullscreen ? onScrubStart : undefined}
+                            onMouseDown={onScrubStart}
+                            onTouchStart={onScrubStart}
                             className={`flex-1 ${isFullscreen ? "h-2" : "h-[3px]"} rounded-full bg-white/30 overflow-hidden relative`}
                         >
-                            <div
-                                className="h-full bg-[#FF3B30] rounded-full"
-                                style={{ width: `${Math.min(progress, 1) * 100}%` }}
-                            />
-                            {isFullscreen && (
-                                <div
-                                    className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-white shadow"
-                                    style={{ left: `${Math.min(progress, 1) * 100}%` }}
-                                />
-                            )}
+                            <div className="h-full bg-[#FF3B30] rounded-full" style={{ width: `${Math.min(progress, 1) * 100}%` }} />
+                            <div className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-white shadow" style={{ left: `${Math.min(progress, 1) * 100}%` }} />
                         </div>
                         <span className="text-white/85 text-[12px] font-medium shrink-0 tabular-nums">
                             {fmt(current)} / {fmt(duration)}
@@ -773,96 +809,43 @@ const ReelsScreen = () => {
                     </div>
                 </div>
 
-                {/* ---------- Bottom ad banner ---------- */}
-                {/* {!adBottomClosed && !isFullscreen && (
-                    <div className="absolute left-0 right-0 bottom-0 z-20 bg-[#0d0d0d] border-t border-white/10 px-4 pt-3 pb-5">
-                        <div className="flex items-center gap-3">
-                            <div className="flex-1">
-                                <span className="inline-block bg-white/15 text-white/70 text-[10px] font-semibold px-1.5 py-0.5 rounded mb-1.5">
-                                    Ad
-                                </span>
-                                <h4 className="text-white font-bold text-[15px] leading-tight">Build Your Dream Website</h4>
-                                <p className="text-white/50 text-[12.5px] mb-2.5">Premium Domains &amp; Hosting</p>
-                                <button className="bg-[#FF3B30] text-white text-[13px] font-semibold px-4 py-1.5 rounded-lg">
-                                    Learn More
-                                </button>
-                            </div>
+                {/* Bottom ad banner */}
+                <AdProviderBanner zoneId={5966758} className="eas6a97888e42" />
 
-                            <div className="relative w-20 h-16 shrink-0">
-                                <div className="absolute inset-0 bg-[#1a1a1a] rounded-md border border-white/10 flex flex-col p-1.5 gap-1">
-                                    <div className="w-full h-1 bg-white/20 rounded-full" />
-                                    <div className="w-2/3 h-1 bg-white/20 rounded-full" />
-                                    <div className="w-1/2 h-1 bg-white/10 rounded-full" />
-                                </div>
-                                <span className="absolute -bottom-1 left-0 bg-[#5B2FE8] text-white text-[9px] font-bold px-1 rounded">
-                                    .com
-                                </span>
-                                <span className="absolute -bottom-1 left-8 bg-[#1DA1F2] text-white text-[9px] font-bold px-1 rounded">
-                                    .net
-                                </span>
-                                <span className="absolute -bottom-1 right-0 bg-[#2ECC71] text-white text-[9px] font-bold px-1 rounded">
-                                    .in
-                                </span>
-                            </div>
-
-                            <button
-                                onClick={() => setAdBottomClosed(true)}
-                                className="w-7 h-7 rounded-full border border-white/30 flex items-center justify-center text-white shrink-0"
-                            >
-                                <X size={14} />
-                            </button>
-                        </div>
-                    </div>
-                )} */}
-
-                {/* ---------- Watch history panel ---------- */}
+                {/* Watch history panel */}
                 {historyOpen && (
                     <div className="absolute inset-0 z-50 bg-black/90 backdrop-blur-sm flex flex-col">
                         <div className="flex items-center justify-between px-4 py-4 border-b border-white/10">
                             <h3 className="text-white font-bold text-[16px]">
-                                Watch History{" "}
-                                <span className="text-white/50 font-medium text-[13px]">
-                                    ({history.length}/{HISTORY_LIMIT})
-                                </span>
+                                Watch History <span className="text-white/50 font-medium text-[13px]">({history.length}/{HISTORY_LIMIT})</span>
                             </h3>
-                            <button
-                                onClick={() => setHistoryOpen(false)}
-                                className="w-8 h-8 rounded-full bg-white/10 flex items-center justify-center text-white"
-                            >
+                            <button onClick={() => setHistoryOpen(false)} className="w-8 h-8 rounded-full bg-white/10 flex items-center justify-center text-white">
                                 <X size={16} />
                             </button>
                         </div>
-
                         <div className="flex-1 overflow-y-auto px-4 py-3">
                             {history.length === 0 ? (
                                 <div className="h-full flex flex-col items-center justify-center gap-2 text-center">
                                     <HistoryIcon className="text-white/30" size={36} />
-                                    <p className="text-white/50 text-[13px]">
-                                        Abhi tak koi reel watch nahi hui. Jaise hi aap swipe karenge, yahan dikhne lagegi.
-                                    </p>
+                                    <p className="text-white/50 text-[13px]">Abhi tak koi reel watch nahi hui.</p>
                                 </div>
                             ) : (
                                 <div className="flex flex-col gap-2">
-                                    {[...history]
-                                        .sort((a, b) => b.watchedAt - a.watchedAt)
-                                        .map((h) => (
-                                            <div
-                                                key={`${h.id}-${h.watchedAt}`}
-                                                className="flex items-center gap-3 bg-white/5 rounded-xl px-3 py-2.5"
-                                            >
-                                                <div className="w-11 h-11 rounded-lg bg-white/10 flex items-center justify-center overflow-hidden shrink-0">
-                                                    {h.thumbnail ? (
-                                                        <img src={h.thumbnail} alt="" className="w-full h-full object-cover" />
-                                                    ) : (
-                                                        <Play className="text-white/40" size={16} />
-                                                    )}
-                                                </div>
-                                                <div className="flex-1 min-w-0">
-                                                    <p className="text-white text-[13.5px] font-medium truncate">{h.title}</p>
-                                                    <p className="text-white/40 text-[11.5px]">{timeAgo(h.watchedAt)}</p>
-                                                </div>
+                                    {[...history].sort((a, b) => b.watchedAt - a.watchedAt).map((h) => (
+                                        <div key={`${h.id}-${h.watchedAt}`} className="flex items-center gap-3 bg-white/5 rounded-xl px-3 py-2.5">
+                                            <div className="w-11 h-11 rounded-lg bg-white/10 flex items-center justify-center overflow-hidden shrink-0">
+                                                {h.thumbnail ? (
+                                                    <img src={h.thumbnail} alt="" className="w-full h-full object-cover" />
+                                                ) : (
+                                                    <Play className="text-white/40" size={16} />
+                                                )}
                                             </div>
-                                        ))}
+                                            <div className="flex-1 min-w-0">
+                                                <p className="text-white text-[13.5px] font-medium truncate">{h.title}</p>
+                                                <p className="text-white/40 text-[11.5px]">{timeAgo(h.watchedAt)}</p>
+                                            </div>
+                                        </div>
+                                    ))}
                                 </div>
                             )}
                         </div>
